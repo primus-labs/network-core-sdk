@@ -154,7 +154,11 @@ export function getPlatformDevice() {
   return platformDevice
 }
 
-export function findFastestWs(urls: string[], timeoutMs: number = 5000): Promise<string> {
+export function findFastestWs(
+  urls: string[],
+  timeoutMs = 5000,
+  path: '/algorithm' | '/algorithm-proxy' | '/algoproxy' = '/algoproxy'
+): Promise<string> {
   if (!urls?.length) return Promise.reject(new Error('No WebSocket endpoints'));
 
   return new Promise((resolve, reject) => {
@@ -193,7 +197,7 @@ export function findFastestWs(urls: string[], timeoutMs: number = 5000): Promise
 
       let ws: WebSocket;
       try {
-        ws = new WebSocket(`wss://${url}/algoproxy`);
+        ws = new WebSocket(`wss://${url}${path}`);
       } catch {
         fail();
         continue;

@@ -2,7 +2,7 @@ import { ethers } from 'ethers';
 import { SUPPORTEDCHAINIDS, SUPPORTEDCHAINIDSMAP, ONEMINUTE, resolvePrimTokenAddress, isBaseBuilderCodeChainId } from "./config/constants";
 import { BASE_BUILDER_CODES } from './config/builderCodes';
 import { ENV } from './config/env';
-import { assemblyParams } from './assembly_params';
+import { algorithmPath, assemblyParams } from './assembly_params';
 import { init, getAttestation, getAttestationResult, AlgorithmBackend } from "./primus_zk";
 import { NodeContract } from "./classes/NodeContract";
 import { TaskContract } from "./classes/TaskContract";
@@ -476,7 +476,10 @@ class PrimusNetwork {
         const attestorsUrlsArr = attestorsInfoArr.map((info: any) => info.urls)// [['api1', 'api2'], ['api2', 'api4']]
         // console.log('getNodesInfo done', attestorsInfoArr)
         // 2.Select the fastest URL for each selected node through speed testing.
-        const attestorsUrlArr = await Promise.all(attestorsUrlsArr.map((attestorUrls) => findFastestWs(attestorUrls)))
+        const path = algorithmPath(attParams.attMode);
+        const attestorsUrlArr = await Promise.all(
+          attestorsUrlsArr.map((urls) => findFastestWs(urls, Math.min(timeout, 5000), path))
+        );
         console.log('testSpeed done', attestorsUrlArr)
         // 3.Use the selected nodes to perform proofs sequentially.
         let attArr: RawAttestationResultList = []

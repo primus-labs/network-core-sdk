@@ -1,6 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
 import { AttNetworkRequest, AttNetworkResponseResolve, GenerateAttestationParams } from './types/index';
 
+export function algorithmPath(mode: GenerateAttestationParams['attMode']) {
+  return mode?.algorithmType === 'mpctls' ? '/algorithm' : '/algorithm-proxy';
+}
+
 export function assemblyParams(att: GenerateAttestationParams) {
   const { requests, responseResolves, sslCipher, algoDomain,
     attMode, address: userAddress, additionParams, extendedParams, backUrl,
@@ -11,15 +15,12 @@ export function assemblyParams(att: GenerateAttestationParams) {
     extendedParams,
     backUrl
   };
-  let primusProxyUrl = `wss://${algoDomain}/algorithm-proxy`;
-  let primusMpcUrl = `wss://${algoDomain}/algorithm`;
+  const padoUrl = `wss://${algoDomain}${algorithmPath(attMode)}`;
   let proxyUrl = `wss://${algoDomain}/algoproxy`;
-  let padoUrl = primusProxyUrl;
   let modelType = "proxytls";
   let host = new URL(requests[0].url).host;
   const requestid = uuidv4();
   if (attMode?.algorithmType === "mpctls") {
-    padoUrl = primusMpcUrl;
     modelType = "mpctls"
     if (noProxy || noProxy === undefined) {
       proxyUrl = ""; // only supported under mpctls model
