@@ -155,47 +155,56 @@ export function getPlatformDevice() {
 }
 
 export function findFastestWs(urls: string[], timeoutMs: number = 5000): Promise<string> {
-  console.log('findFastestWs', urls)
+  if (!urls?.length) return Promise.reject(new Error('No WebSocket endpoints'));
+
   return new Promise((resolve, reject) => {
-    if (urls?.length === 1) {
-      return resolve(urls[0])
-    }
     let settled = false;
+    let remaining = urls.length;
     const sockets: WebSocket[] = [];
 
-    // Start a timeout in case no connection is established
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        sockets.forEach(s => { try { s.close(); } catch { } });
-        reject(new Error("Timeout: No WebSocket connection established"));
+    const finish = (result: string | Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      for (const socket of sockets) {
+        try {
+          socket.close();
+        } catch {
+          // A failed probe must not prevent cleanup of the others.
+        }
       }
+      if (result instanceof Error) reject(result);
+      else resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish(new Error('Timeout: No WebSocket connection established'));
     }, timeoutMs);
 
-    urls.forEach((url) => {
-      const ws = new WebSocket(`wss://${url}/algoproxy`);
+    // Even a single endpoint must open before passing it to the attestation backend.
+    for (const url of urls) {
+      let failed = false;
+      const fail = () => {
+        // A failed handshake can emit both error and close.
+        if (settled || failed) return;
+        failed = true;
+        if (--remaining === 0) finish(new Error('All WebSocket connections failed'));
+      };
+
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(`wss://${url}/algoproxy`);
+      } catch {
+        fail();
+        continue;
+      }
       sockets.push(ws);
-
       ws.onopen = () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          resolve(url);
-
-          // Close all other connections
-          sockets.forEach(s => { try { s.close(); } catch { } });
-        }
+        if (!failed) finish(url);
       };
-
-      ws.onerror = () => {
-        // If all sockets are closed and no winner, reject
-        if (!settled && sockets.every(s => s.readyState === WebSocket.CLOSED)) {
-          clearTimeout(timer);
-          settled = true;
-          reject(new Error("All WebSocket connections failed"));
-        }
-      };
-    });
+      ws.onerror = fail;
+      ws.onclose = fail;
+    }
   });
 }
 
