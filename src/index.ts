@@ -2,8 +2,9 @@ import { ethers } from 'ethers';
 import { SUPPORTEDCHAINIDS, SUPPORTEDCHAINIDSMAP, ONEMINUTE, resolvePrimTokenAddress, isBaseBuilderCodeChainId } from "./config/constants";
 import { BASE_BUILDER_CODES } from './config/builderCodes';
 import { ENV } from './config/env';
-import { assemblyParams } from './assembly_params';
+import { algorithmPath, assemblyParams } from './assembly_params';
 import { init, getAttestation, getAttestationResult, AlgorithmBackend } from "./primus_zk";
+import { runNative } from './nativeProcess';
 import { NodeContract } from "./classes/NodeContract";
 import { TaskContract } from "./classes/TaskContract";
 import { findFastestWs, resultToObject, formatErrFn, getRawHtmlByXPath, parseJsonByJsonPath } from "./utils";
@@ -39,6 +40,7 @@ class PrimusNetwork {
   private _allPrivateData: Record<string, any> = {};
   private _allResponseResolves: Record<string, any> = {};
   private _isAttesting: boolean = false;
+  private _isolatedNative?: { algorithmVersion?: string };
   private _appName: string = '';
 
   private wrapProviderForBuilderCodes(provider: unknown, chainId: number): unknown {
@@ -98,7 +100,7 @@ class PrimusNetwork {
   async init(
     provider: any,
     chainId: number,
-    mode: AlgorithmBackend = 'auto',
+    mode: AlgorithmBackend | 'native-isolated' = 'auto',
     name: string = '',
     options: { algorithmVersion?: string } = {}
   ) {
@@ -138,7 +140,15 @@ class PrimusNetwork {
         this.provider = (signer ?? formatProvider) as typeof this.provider;
         this.chainId = chainId;
         // console.log('init chainId', this.chainId);
-        await init(mode, options);
+        if (mode === 'native-isolated') {
+          // Check addon availability before the caller submits a paid task.
+          const isolated = { algorithmVersion: options.algorithmVersion };
+          await runNative({ ...isolated, timeout: 10000 });
+          this._isolatedNative = isolated;
+        } else {
+          await init(mode, options);
+          this._isolatedNative = undefined;
+        }
         const activeChainInfo = SUPPORTEDCHAINIDSMAP[chainId as keyof typeof SUPPORTEDCHAINIDSMAP]
         this._taskContract = new TaskContract(this.provider, activeChainInfo.taskContractAddress);
         this._nodeContract = new NodeContract(this.provider, activeChainInfo.nodeContractAddress);
@@ -259,7 +269,10 @@ class PrimusNetwork {
     }
     try { 
       const submitStartTime = Date.now();
-      const getAttestationRes = await getAttestation(attestationParams);
+      const isolated = this._isolatedNative
+        ? await runNative({ ...this._isolatedNative, params: attestationParams, timeout })
+        : undefined;
+      const getAttestationRes = isolated ? isolated.start : await getAttestation(attestationParams);
       // console.log('getAttestation:', getAttestationRes);
       if (getAttestationRes.retcode !== "0") {
         const errorCode: AttestationErrorCode = getAttestationRes.retcode === '2' ? '00001' : '00000';
@@ -277,7 +290,7 @@ class PrimusNetwork {
         })
         throw new ZkAttestationError(errorCode)
       }
-      const res: any = await getAttestationResult(timeout);
+      const res: any = isolated ? isolated.result : await getAttestationResult(timeout);
       // console.log('getAttestationResult:', JSON.stringify(res));
       const submitEndTime = Date.now();
       const submitTime = submitEndTime - submitStartTime;
@@ -346,7 +359,11 @@ class PrimusNetwork {
           throw new ZkAttestationError(errorCode as AttestationErrorCode, '', res)
         }
       } else if (retcode === '2') {
-        const { errlog: { code: rawCode, desc: detailsDesc } = {} } = details || {};
+        // The offline phase can report a disconnect while the overall code is still zero.
+        const primary = details?.errlog;
+        const offline = details?.offline?.errlog;
+        const interrupted = (!primary?.code || primary.code === '0') && String(offline?.code) === '10003';
+        const { code: rawCode, desc: detailsDesc } = (interrupted ? offline : primary) ?? {};
         const rawNum = rawCode != null && rawCode !== '' ? Number(rawCode) : NaN;
         const mapped50000Sub = ALGO_ERR_NORMALIZE_TO_50000[rawNum];
         let resolvedCode =
@@ -476,7 +493,10 @@ class PrimusNetwork {
         const attestorsUrlsArr = attestorsInfoArr.map((info: any) => info.urls)// [['api1', 'api2'], ['api2', 'api4']]
         // console.log('getNodesInfo done', attestorsInfoArr)
         // 2.Select the fastest URL for each selected node through speed testing.
-        const attestorsUrlArr = await Promise.all(attestorsUrlsArr.map((attestorUrls) => findFastestWs(attestorUrls)))
+        const path = algorithmPath(attParams.attMode);
+        const attestorsUrlArr = await Promise.all(
+          attestorsUrlsArr.map((urls) => findFastestWs(urls, Math.min(timeout, 5000), path))
+        );
         console.log('testSpeed done', attestorsUrlArr)
         // 3.Use the selected nodes to perform proofs sequentially.
         let attArr: RawAttestationResultList = []
