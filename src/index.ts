@@ -359,7 +359,11 @@ class PrimusNetwork {
           throw new ZkAttestationError(errorCode as AttestationErrorCode, '', res)
         }
       } else if (retcode === '2') {
-        const { errlog: { code: rawCode, desc: detailsDesc } = {} } = details || {};
+        // The offline phase can report a disconnect while the overall code is still zero.
+        const primary = details?.errlog;
+        const offline = details?.offline?.errlog;
+        const interrupted = (!primary?.code || primary.code === '0') && String(offline?.code) === '10003';
+        const { code: rawCode, desc: detailsDesc } = (interrupted ? offline : primary) ?? {};
         const rawNum = rawCode != null && rawCode !== '' ? Number(rawCode) : NaN;
         const mapped50000Sub = ALGO_ERR_NORMALIZE_TO_50000[rawNum];
         let resolvedCode =
