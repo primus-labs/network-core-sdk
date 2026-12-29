@@ -151,7 +151,7 @@ class PrimusNetwork {
     });
   }
 
-  async submitTask(attestParams: PrimaryAttestationParams) {
+  async submitTask(attestParams: PrimaryAttestationParams): Promise<SubmitTaskReturnParams> {
     const { address, tokenSymbol } = attestParams;
     return new Promise(async (resolve, reject) => {
       try {
