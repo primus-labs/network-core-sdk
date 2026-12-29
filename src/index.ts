@@ -655,16 +655,8 @@ class PrimusNetwork {
     timeoutMs?: number
   }
   ): Promise<TaskResult[]> {
-    const maxAttempts = timeoutMs / intervalMs;
-    let attempts = 0;
-    let blockNumber = 0;
-    if (reportTxHash) {
-      let reportTxReceipt = await this.getReportTxReceipt(reportTxHash)
-      blockNumber = reportTxReceipt?.blockNumber ?? 0
-    }
-
-
-    return new Promise(async (resolve, reject) => {
+    return new Promise<TaskResult[]>((resolve, reject) => {
+      let blockNumber = 0;
       const formatTaskResultsFn = (taskResults: any) => {
         const fTR = taskResults.map((tr: any) => {
           const newTr = resultToObject(tr)
@@ -691,63 +683,59 @@ class PrimusNetwork {
         const { taskStatus = TaskStatus.INIT, taskResults = [] } = detailObj;
         return { taskStatus, taskResults };
       };
-      const timerFn = () => {
-        const timer = setInterval(async () => {
-          attempts++;
-          let taskStatus, taskResults
-          try {
-            const res = await fetchTaskDetail();
-            taskStatus = res.taskStatus;
-            taskResults = res.taskResults;
+      // Receipt waiting and all reads share a single deadline. A provider
+      // may settle after expiry, so never schedule work from a late result.
+      let finished = false;
+      let retry: ReturnType<typeof setTimeout> | undefined;
+      let latest: Awaited<ReturnType<typeof fetchTaskDetail>> | undefined;
 
-            if (taskStatus === TaskStatus.SUCCESS) {
-              clearInterval(timer);
-              const formatTaskResults = formatTaskResultsFn(taskResults)
-              return resolve(formatTaskResults);
-            }
-            if (attempts >= maxAttempts) {
-              if (taskStatus && [TaskStatus.PARTIAL_SUCCESS, TaskStatus.PARTIAL_SUCCESS_SETTLED].includes(taskStatus)) {
-                clearInterval(timer);
-                const formatTaskResults = formatTaskResultsFn(taskResults)
-                return resolve(formatTaskResults);
-              } else {
-                clearInterval(timer);
-                if (taskStatus && [TaskStatus.INIT, TaskStatus.FAILED].includes(taskStatus)) {
-                  return reject(new Error("Polling fail"));
-                }
-                return reject(new Error("Polling timeout"));
-              }
-            }
-          } catch (err) {
-            // clearInterval(timer);
-            // return reject(err);
-            if (attempts >= maxAttempts) {
-              if (taskStatus && [TaskStatus.PARTIAL_SUCCESS, TaskStatus.PARTIAL_SUCCESS_SETTLED].includes(taskStatus)) {
-                clearInterval(timer);
-                const formatTaskResults = formatTaskResultsFn(taskResults)
-                return resolve(formatTaskResults);
-              } else {
-                clearInterval(timer);
-                if (taskStatus && [TaskStatus.INIT, TaskStatus.FAILED].includes(taskStatus)) {
-                  return reject(new Error("Polling fail"));
-                }
-                return reject(new Error("Polling timeout"));
-              }
-            }
-          }
-        }, intervalMs);
-      }
-
-      try {
-        const initialDetail = await fetchTaskDetail()
-        if (initialDetail?.taskStatus === TaskStatus.SUCCESS) {
-          const formatTaskResults = formatTaskResultsFn(initialDetail?.taskResults)
-          return resolve(formatTaskResults);
-        } else {
-          timerFn()
+      const finish = (outcome: { results: TaskResult[] } | { error: unknown }) => {
+        finished = true;
+        clearTimeout(deadline);
+        clearTimeout(retry);
+        if ('error' in outcome) return reject(outcome.error);
+        try {
+          resolve(formatTaskResultsFn(outcome.results));
+        } catch (err) {
+          reject(err);
         }
-      } catch {
-        timerFn()
+      };
+
+      const deadline = setTimeout(() => {
+        switch (latest?.taskStatus) {
+          case TaskStatus.PARTIAL_SUCCESS:
+          case TaskStatus.PARTIAL_SUCCESS_SETTLED:
+            return finish({ results: latest.taskResults });
+          case TaskStatus.INIT:
+          case TaskStatus.FAILED:
+            return finish({ error: new Error('Polling fail') });
+          default:
+            return finish({ error: new Error('Polling timeout') });
+        }
+      }, timeoutMs);
+
+      const poll = async () => {
+        try {
+          const detail = await fetchTaskDetail();
+          if (finished) return;
+          latest = detail;
+          if (detail.taskStatus === TaskStatus.SUCCESS) return finish({ results: latest.taskResults });
+        } catch {
+          // A transient read failure does not discard a prior observation.
+        }
+        if (!finished) retry = setTimeout(poll, intervalMs);
+      };
+
+      if (reportTxHash) {
+        this.getReportTxReceipt(reportTxHash, 1, timeoutMs).then(receipt => {
+          if (finished) return;
+          blockNumber = receipt?.blockNumber ?? 0;
+          return poll();
+        }, err => {
+          if (!finished) finish({ error: err });
+        });
+      } else {
+        void poll();
       }
     });
   }
