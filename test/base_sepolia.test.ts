@@ -1,6 +1,7 @@
 import { PrimusNetwork } from '../src/index';
 import { ethers } from 'ethers';
 import { AttMode, PrimaryAttestationParams, SubmitTaskReturnParams } from '../src/types/index';
+// import {  PrimaryAttestationParams, SubmitTaskReturnParams } from '../src/types/index';
 import dotenv from 'dotenv';
 
 describe('PrimusNetwork (Base Sepolia, chainId 84532)', () => {
@@ -51,7 +52,7 @@ describe('PrimusNetwork (Base Sepolia, chainId 84532)', () => {
 
         const requests = [
           {
-            url: 'https://www.okx.com/api/v5/public/instruments?instType=SPOT&instId=BTC-USD',
+            url: 'https://www.okx.com/api/v5/public/time',
             method: 'GET',
             header: {},
             body: '',
@@ -62,7 +63,7 @@ describe('PrimusNetwork (Base Sepolia, chainId 84532)', () => {
             {
               keyName: 'instType',
               parseType: 'json',
-              parsePath: '$.data[0].instType',
+              parsePath: '$.data[0].ts',
             }
           ]
         ];

@@ -92,7 +92,7 @@ export type SignedAttRequest = {
 
 
 export type ComparisonOp = '>' | '>=' | '=' | '!=' | '<' | '<=' | 'STREQ' | 'STRNEQ'
-export type OpType = ComparisonOp | 'SHA256' | 'REVEAL_STRING';
+export type OpType = ComparisonOp | 'SHA256' | 'SHA256_EX' | 'REVEAL_STRING';
 export type AttSubCondition = {
   field: string,
   op: OpType,
@@ -211,3 +211,14 @@ export type AttestationResult = {
 
 export type RawAttestationResultList = RawAttestationResult[]
 export type AttestationResultList = AttestationResult[]
+
+/** Raw body of a single HTTP request; id is the HTTP request index */
+export type AllJsonResponseItem = {
+  id: string;
+  content: any;
+};
+
+export type GetPlainResponseOptions = {
+  /** When true, returns the raw field byte slice for SHA256_EX hash checks */
+  raw?: boolean;
+};
