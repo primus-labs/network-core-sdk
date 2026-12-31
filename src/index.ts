@@ -6,10 +6,12 @@ import { assemblyParams } from './assembly_params';
 import { init, getAttestation, getAttestationResult, AlgorithmBackend } from "./primus_zk";
 import { NodeContract } from "./classes/NodeContract";
 import { TaskContract } from "./classes/TaskContract";
-import { findFastestWs, resultToObject, formatErrFn, getRawHtmlByXPath, parseJsonByJsonPath } from "./utils";
+import { findFastestWs, resultToObject, formatErrFn } from "./utils";
+import { getJsonPathValue, getRawJsonPathValue } from "./utils/rawJson";
+import { getRawHtmlByXPath } from "./utils/rawHtml";
 import { withBuilderCodeProvider } from './utils/withBuilderCodeProvider';
 import { withBuilderCodeSigner } from './utils/withBuilderCodeSigner';
-import { TaskStatus, TaskResult, SubmitTaskReturnParams, AttestAfterSubmitTaskParams, TokenSymbol, RawAttestationResultList, PrimaryAttestationParams } from './types/index'
+import { TaskStatus, TaskResult, SubmitTaskReturnParams, AttestAfterSubmitTaskParams, TokenSymbol, RawAttestationResultList, PrimaryAttestationParams, AllJsonResponseItem, AttNetworkResponseResolve, GetPlainResponseOptions } from './types/index'
 import { SDK_VERSION } from './version';
 import { ZkAttestationError } from './classes/Error';
 import { ALGO_ERR_NORMALIZE_TO_50000, AttestationErrorCode } from './config/error';
@@ -35,9 +37,9 @@ class PrimusNetwork {
   private _taskContract: TaskContract | undefined;
   private _nodeContract: NodeContract | undefined;
   private _extendedData: Record<string, any> = {};
-  private _allJsonResponse: Record<string, any> = {};
+  private _allJsonResponse: Record<string, AllJsonResponseItem[]> = {};
   private _allPrivateData: Record<string, any> = {};
-  private _allResponseResolves: Record<string, any> = {};
+  private _allResponseResolves: Record<string, AttNetworkResponseResolve[][]> = {};
   private _isAttesting: boolean = false;
   private _appName: string = '';
 
@@ -216,7 +218,6 @@ class PrimusNetwork {
    * Process attestation for a single attestor
    * @param api - The API URL of the attestor
    * @param attestationParams - Assembled attestation parameters
-   * @param responseIds - Response IDs array (used when getAllJsonResponse is true)
    * @param timeout - Timeout duration
    * @param taskId - Task ID (for storing extended data)
    * @param taskTxHash - Task transaction hash (for event reporting)
@@ -228,7 +229,6 @@ class PrimusNetwork {
   private async _processSingleAttestation(
     api: string,
     attestationParams: any,
-    responseIds: string[],
     timeout: number,
     taskId: string,
     taskTxHash: string,
@@ -238,8 +238,7 @@ class PrimusNetwork {
   ): Promise<{
     encodedDataObj: any;
     extendedData?: string;
-    allJsonResponse?: any[];
-    responseIds?: string[];
+    allJsonResponse?: AllJsonResponseItem[];
     attestationParams: any;
   }> {
     const userAddress = attestationParams?.user?.address;
@@ -301,11 +300,13 @@ class PrimusNetwork {
             this._extendedData[taskId] = extendedData;
             result.extendedData = extendedData;
           }
-          if (attestationParams.getAllJsonResponse === "true") {
-            const allJsonResponseData = responseIds.map((id, i) => ({ id, content: allJsonResponse[i] }));
+          if (attestationParams.getAllJsonResponse === "true" && Array.isArray(allJsonResponse)) {
+            const allJsonResponseData = allJsonResponse.map((item: any, index: number) => ({
+              id: String(index),
+              content: item
+            }));
             this._allJsonResponse[taskId] = allJsonResponseData;
             result.allJsonResponse = allJsonResponseData;
-            result.responseIds = responseIds;
           }
           this._allPrivateData[taskId] = privateData;
           this._allResponseResolves[taskId] = responseResolves;
@@ -496,14 +497,12 @@ class PrimusNetwork {
               extendedParams: JSON.stringify(extendedParamsObj)
             }
             const attestationParams = assemblyParams(formatAttParams);
-            let responseIds: string[] = [];
             if (attestationParams.getAllJsonResponse === "true") {
               const { responseResolves } = attParams;
-              for (const responseResolve of responseResolves) {
-                responseIds.push(responseResolve[0].keyName)
-              }
-              // console.log('responseIds', responseIds);
-              if (responseIds.length != responseResolves.length) {
+              if (
+                !Array.isArray(responseResolves) ||
+                !responseResolves.every((group) => Array.isArray(group) && group.length > 0)
+              ) {
                 return reject(new ZkAttestationError('00015'))
               }
             }
@@ -511,7 +510,6 @@ class PrimusNetwork {
             const result = await this._processSingleAttestation(
               api,
               attestationParams,
-              responseIds,
               timeout,
               taskId,
               taskTxHash,
@@ -538,23 +536,48 @@ class PrimusNetwork {
     return this._extendedData[taskId];
   }
 
-  getAllJsonResponse(taskId: string): string | undefined {
+  /** Returns the raw body of each HTTP request in this attestation, indexed by HTTP request order */
+  getAllJsonResponse(taskId: string): AllJsonResponseItem[] | undefined {
     return this._allJsonResponse[taskId];
   }
-  getPlainResponse(taskId: string, index: number, fieldPath: string): string | undefined {
-    const jsonResponseArray = this._allJsonResponse[taskId];
-    const correspondingJsonResponse = jsonResponseArray?.[index]?.content;
-    if (!correspondingJsonResponse) {
-      return ''
-    }
-    const parseType = this._allResponseResolves[taskId][index]?.[0]?.parseType  || 'html';
+
+  /** Extracts a field by path from the raw body; raw:true returns raw bytes for SHA256_EX checks */
+  getPlainResponse(
+    taskId: string,
+    index: number,
+    fieldPath: string,
+    options?: GetPlainResponseOptions
+  ): string {
+    const response = this._allJsonResponse[taskId]?.[index]?.content;
+    if (response === undefined || response === null) return '';
+    const normalizedPath = fieldPath.endsWith('?') ? fieldPath.slice(0, -1) : fieldPath;
+    const normalizeResolvePath = (path: string) =>
+      typeof path === 'string' ? (path.endsWith('?') ? path.slice(0, -1) : path) : '';
+    const responseResolve = this._allResponseResolves[taskId]?.[index]
+      ?.find((item) => normalizeResolvePath(item.parsePath) === normalizedPath);
+    const declaredType = responseResolve?.parseType;
+    const parseType =
+      declaredType === 'json' || declaredType === 'html'
+        ? declaredType
+        : normalizedPath.startsWith('$') ? 'json' : 'html';
+
     if (parseType === 'html') {
-      const formatFieldPath = fieldPath.endsWith('?') ? fieldPath.slice(0, -1) : fieldPath;
-      const xpathValue = getRawHtmlByXPath(correspondingJsonResponse, formatFieldPath)
-      return xpathValue ?? ''
-    } else {
-      const jsonPathValue = parseJsonByJsonPath(correspondingJsonResponse, fieldPath)
-      return jsonPathValue ?? ''
+      if (typeof response !== 'string') return '';
+      return getRawHtmlByXPath(response, normalizedPath) ?? '';
+    }
+
+    if (options?.raw === true) {
+      if (typeof response !== 'string') return '';
+      return getRawJsonPathValue(response, normalizedPath) ?? '';
+    }
+
+    try {
+      const parsed = typeof response === 'string' ? JSON.parse(response) : response;
+      const value = getJsonPathValue(parsed, normalizedPath);
+      if (value === undefined || value === null) return '';
+      return typeof value === 'string' ? value : JSON.stringify(value);
+    } catch {
+      return '';
     }
   }
   getPrivateData(taskId: string, keyName: string): string | undefined {
@@ -766,3 +789,4 @@ export {
   isBaseBuilderCodeChainId,
 } from './config/constants';
 export { BASE_BUILDER_CODE, BASE_BUILDER_CODES } from './config/builderCodes';
+export type { AllJsonResponseItem, GetPlainResponseOptions } from './types/index';
